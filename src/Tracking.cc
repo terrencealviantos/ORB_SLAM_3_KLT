@@ -66,7 +66,7 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
     mbReadyToInitializate(false), mpSystem(pSys), mpViewer(NULL), bStepByStep(false),
     mpFrameDrawer(pFrameDrawer), mpMapDrawer(pMapDrawer), mpAtlas(pAtlas), mnLastRelocFrameId(0), time_recently_lost(5.0),
     mnInitialFrameId(0), mbCreatedMap(false), mnFirstFrameId(0), mpCamera2(nullptr), mpLastKeyFrame(static_cast<KeyFrame*>(NULL)),
-    mnFramesSinceKeyFrame(0), mnKLTMaxFrames(10) //Added from AI
+    mnFramesSinceAnchor(0), mnKLTMaxFrames(0), mbKLTNeedKeyFrame(false), mnAnchorPoints(0), mnKLTMinInliers(10), mfKLTMinTrackedRatio(0.0f), mbKLTStereoDepth(true)
 {
     // Load camera parameters from settings file
     if(settings){
@@ -112,6 +112,48 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
 
             }
         }
+    }
+
+    // KLT hybrid tracking parameters (optional, the defaults are used if they are missing)
+    {
+        cv::FileStorage fSettings(strSettingPath, cv::FileStorage::READ);
+
+        int nLevels = 3, nWinSize = 21;
+        float fbThreshold = 1.0f, minEigThreshold = 1e-4f;
+
+        cv::FileNode node = fSettings["KLT.MaxFrames"];
+        if(!node.empty()) mnKLTMaxFrames = (int)node;
+        node = fSettings["KLT.MinInliers"];
+        if(!node.empty()) mnKLTMinInliers = (int)node;
+        node = fSettings["KLT.MinTrackedRatio"];
+        if(!node.empty()) mfKLTMinTrackedRatio = (float)node;
+        node = fSettings["KLT.StereoDepth"];
+        if(!node.empty()) mbKLTStereoDepth = ((int)node != 0);
+        node = fSettings["KLT.Levels"];
+        if(!node.empty()) nLevels = (int)node;
+        node = fSettings["KLT.WinSize"];
+        if(!node.empty()) nWinSize = (int)node;
+        node = fSettings["KLT.FBThreshold"];
+        if(!node.empty()) fbThreshold = (float)node;
+        node = fSettings["KLT.MinEigThreshold"];
+        if(!node.empty()) minEigThreshold = (float)node;
+
+        mKLTTracker.SetParameters(nLevels, nWinSize, fbThreshold, minEigThreshold);
+
+        cout << endl << "KLT Parameters: " << endl;
+        if(mnKLTMaxFrames==1)
+            cout << "- KLT disabled: ORB is extracted in every frame" << endl;
+        else if(mnKLTMaxFrames>1)
+            cout << "- ORB frame at least every: " << mnKLTMaxFrames << " frames" << endl;
+        else
+            cout << "- No limit on the number of KLT frames between ORB frames" << endl;
+        cout << "- New ORB keyframe when fewer points are tracked than: " << mnKLTMinInliers << endl;
+        cout << "- Minimum tracked ratio: " << mfKLTMinTrackedRatio << endl;
+        cout << "- Stereo depth from left-right KLT: " << mbKLTStereoDepth << endl;
+        cout << "- Pyramid levels: " << nLevels << endl;
+        cout << "- Window size: " << nWinSize << endl;
+        cout << "- Forward-backward threshold: " << fbThreshold << endl;
+        cout << "- Minimum eigenvalue threshold: " << minEigThreshold << endl;
     }
 
     initID = 0; lastID = 0;
@@ -1510,8 +1552,14 @@ Sophus::SE3f Tracking::GrabImageStereo(const cv::Mat &imRectLeft, const cv::Mat 
 
     //cout << "Incoming frame creation" << endl;
 
+    mImGrayRight = imGrayRight;
+
     if (mSensor == System::STEREO && !mpCamera2)
-        mCurrentFrame = Frame(mImGray,imGrayRight,timestamp,mpORBextractorLeft,mpORBextractorRight,mpORBVocabulary,mK,mDistCoef,mbf,mThDepth,mpCamera);
+    {
+        // Hybrid tracking: KLT frame if possible, otherwise anchor frame with full ORB
+        if(!CreateKLTFrame(timestamp))
+            CreateAnchorFrame(timestamp);
+    }
     else if(mSensor == System::STEREO && mpCamera2)
         mCurrentFrame = Frame(mImGray,imGrayRight,timestamp,mpORBextractorLeft,mpORBextractorRight,mpORBVocabulary,mK,mDistCoef,mbf,mThDepth,mpCamera,mpCamera2,mTlr);
     else if(mSensor == System::IMU_STEREO && !mpCamera2)
@@ -1529,8 +1577,19 @@ Sophus::SE3f Tracking::GrabImageStereo(const cv::Mat &imRectLeft, const cv::Mat 
     vdStereoMatch_ms.push_back(mCurrentFrame.mTimeStereoMatch);
 #endif
 
+    // Keep the left image (and its pyramid, if it was built) for the next frame's KLT
+    if(mnKLTMaxFrames!=1)
+    {
+        mImGrayPrev = mImGray.clone();
+        mvPyrPrev.swap(mvPyrCurr);
+        mvPyrCurr.clear();
+    }
+
     //cout << "Tracking start" << endl;
-    Track();
+    {
+        ScopedTimer t("SLAM_Pose_Optimization");
+        Track();
+    }
     //cout << "Tracking end" << endl;
 
     return mCurrentFrame.GetPose();
@@ -1622,59 +1681,18 @@ Sophus::SE3f Tracking::GrabImageMonocular(const cv::Mat &im, const double &times
     {
         if(mState==NOT_INITIALIZED || mState==NO_IMAGES_YET ||(lastID - initID) < mMaxFrames)
             mCurrentFrame = Frame(mImGray,timestamp,mpIniORBextractor,mpORBVocabulary,mpCamera,mDistCoef,mbf,mThDepth);
-        else
+        // Hybrid tracking: KLT frame if possible, otherwise anchor frame with full ORB
+        else if(!CreateKLTFrame(timestamp))
+            CreateAnchorFrame(timestamp);
+    }
+    else if(mSensor == System::IMU_MONOCULAR)
+    {
+        if(mState==NOT_INITIALIZED || mState==NO_IMAGES_YET)
         {
-            mnFramesSinceKeyFrame++;
-
-            bool bNeedKeyFrame = (mnFramesSinceKeyFrame >= mnKLTMaxFrames) ||
-                                mImGrayPrev.empty() || mLastFrame.mvKeys.empty();
-
-            if(bNeedKeyFrame)
-            {
-                // Run full ORB — this frame will be a keyframe candidate
-                std::cout << "[Hybrid] ORB frame (keyframe candidate)" << std::endl;
-                {
-                    ScopedTimer t("ORB_Feature_Extraction");
-                    mCurrentFrame = Frame(mImGray,timestamp,mpORBextractorLeft,
-                                        mpORBVocabulary,mpCamera,mDistCoef,mbf,mThDepth);
-                }
-                mnFramesSinceKeyFrame = 0;
-            }
-            else
-            {
-                // Run KLT — cheap inter-frame tracking
-                std::cout << "[Hybrid] KLT frame " << mnFramesSinceKeyFrame << std::endl;
-                std::vector<int> vMatchedIndices;
-                std::vector<cv::KeyPoint> trackedKeys;
-                {
-                    ScopedTimer t("KLT_Optical_Flow");
-                    trackedKeys = mKLTTracker.Track(
-                        mImGrayPrev, mImGray, mLastFrame.mvKeys, vMatchedIndices
-                    );
-                }
-
-                if(!trackedKeys.empty() && trackedKeys.size() >= 20)
-                {
-                    {
-                        ScopedTimer t("KLT_Frame_Initialization");
-                        mCurrentFrame = Frame(mImGray,timestamp,mpORBextractorLeft,
-                                            mpORBVocabulary,mpCamera,mDistCoef,mbf,mThDepth,
-                                            nullptr, IMU::Calib(), false);
-                        mCurrentFrame.InitFromKLT(trackedKeys, vMatchedIndices, mLastFrame);
-                    }
-                }
-                else
-                {
-                    std::cout << "[Hybrid] KLT tracked too few points (" << trackedKeys.size() << "), falling back to full ORB" << std::endl;
-                    {
-                        ScopedTimer t("ORB_Feature_Extraction");
-                        mCurrentFrame = Frame(mImGray,timestamp,mpORBextractorLeft,
-                                            mpORBVocabulary,mpCamera,mDistCoef,mbf,mThDepth);
-                    }
-                    mnFramesSinceKeyFrame = 0;
-                }
-            }
+            mCurrentFrame = Frame(mImGray,timestamp,mpIniORBextractor,mpORBVocabulary,mpCamera,mDistCoef,mbf,mThDepth,&mLastFrame,*mpImuCalib);
         }
+        else
+            mCurrentFrame = Frame(mImGray,timestamp,mpORBextractorLeft,mpORBVocabulary,mpCamera,mDistCoef,mbf,mThDepth,&mLastFrame,*mpImuCalib);
     }
 
     if (mState==NO_IMAGES_YET)
@@ -1687,8 +1705,13 @@ Sophus::SE3f Tracking::GrabImageMonocular(const cv::Mat &im, const double &times
     vdORBExtract_ms.push_back(mCurrentFrame.mTimeORB_Ext);
 #endif
 
-    // Store grayscale for next frame KLT
-    mImGrayPrev = mImGray.clone();
+    // Keep the image (and its pyramid, if it was built) for the next frame's KLT
+    if(mnKLTMaxFrames!=1)
+    {
+        mImGrayPrev = mImGray.clone();
+        mvPyrPrev.swap(mvPyrCurr);
+        mvPyrCurr.clear();
+    }
 
     lastID = mCurrentFrame.mnId;
     {
@@ -2033,9 +2056,15 @@ void Tracking::Track()
                     bOK = TrackWithKLT();
                     if(!bOK)
                     {
-                        Verbose::PrintMess("TRACK: KLT optimization failed. Falling back to TrackReferenceKeyFrame", Verbose::VERBOSITY_DEBUG);
-                        bOK = TrackReferenceKeyFrame();
+                        Verbose::PrintMess("TRACK: KLT failed. Extracting ORB in this frame", Verbose::VERBOSITY_DEBUG);
+                        bOK = RetrackWithORB();
                     }
+                }
+                else if(mbKLTNeedKeyFrame)
+                {
+                    // ORB frame after the KLT tracks ran out
+                    Verbose::PrintMess("TRACK: Track ORB frame after KLT", Verbose::VERBOSITY_DEBUG);
+                    bOK = TrackAfterKLT();
                 }
                 else if((!mbVelocity && !pCurrentMap->isImuInitialized()) || mCurrentFrame.mnId<mnLastRelocFrameId+2)
                 {
@@ -2221,6 +2250,9 @@ void Tracking::Track()
             {
                 bOK = TrackLocalMap();
 
+                // A KLT frame with too few inliers is processed again with ORB
+                if(!bOK && mCurrentFrame.mbIsKLTFrame && RetrackWithORB())
+                    bOK = TrackLocalMap();
             }
             if(!bOK)
                 cout << "Fail to track local map!" << endl;
@@ -3041,24 +3073,274 @@ bool Tracking::TrackWithMotionModel()
         return nmatchesMap>=10;
 }
 
-bool Tracking::TrackWithKLT()
+bool Tracking::CreateKLTFrame(const double &timestamp)
 {
+    mbKLTNeedKeyFrame = false;
+
+    if(mnKLTMaxFrames==1 || mState!=OK || mbOnlyTracking || mImGrayPrev.empty() || mImGrayPrev.size()!=mImGray.size() || mLastFrame.N==0)
+        return false;
+
+    // Like the motion model, KLT needs the pose and the velocity of the last frame
+    if(!mbVelocity || !mLastFrame.mpReferenceKF || mlRelativeFramePoses.empty())
+        return false;
+
+    // Optional limit on the number of frames without ORB
+    if(mnKLTMaxFrames>1 && mnFramesSinceAnchor+1 >= mnKLTMaxFrames)
+    {
+        mbKLTNeedKeyFrame = true;
+        return false;
+    }
+
+    // Right after a relocalization the frame is tracked against the reference keyframe
+    if(mLastFrame.mnId < mnLastRelocFrameId+1)
+        return false;
+
+    // Only the keypoints of the last frame that have a map point are tracked
+    vector<int> vLastIdx;
+    vector<cv::Point2f> vLastPts;
+    vLastIdx.reserve(mLastFrame.N);
+    vLastPts.reserve(mLastFrame.N);
+    for(int i=0; i<mLastFrame.N; i++)
+    {
+        MapPoint* pMP = mLastFrame.mvpMapPoints[i];
+        if(!pMP || pMP->isBad())
+            continue;
+        vLastIdx.push_back(i);
+        vLastPts.push_back(mLastFrame.mvKeys[i].pt);
+    }
+
+    if(mnFramesSinceAnchor==0)
+        mnAnchorPoints = vLastIdx.size();
+
+    const size_t nMinPoints = max(static_cast<size_t>(mnKLTMinInliers), static_cast<size_t>(mfKLTMinTrackedRatio*mnAnchorPoints));
+    // Too few points left: this frame extracts ORB and becomes a keyframe
+    if(vLastIdx.size() < nMinPoints)
+    {
+        mbKLTNeedKeyFrame = true;
+        return false;
+    }
+
+    const bool bStereo = (mSensor == System::STEREO);
+
+#ifdef REGISTER_TIMES
+    std::chrono::steady_clock::time_point time_StartKLT = std::chrono::steady_clock::now();
+#endif
+
+    vector<cv::KeyPoint> vKeys;
+    vector<int> vMatchedIndices;
+    vector<float> vuRight;
+    vector<cv::Point2f> vOriginPts;
+    {
+        ScopedTimer t("KLT_Optical_Flow");
+
+        if(mvPyrPrev.empty())
+            mKLTTracker.BuildPyramid(mImGrayPrev, mvPyrPrev);
+        mKLTTracker.BuildPyramid(mImGray, mvPyrCurr);
+
+        vector<cv::Point2f> vCurrPts;
+        vector<bool> vbTracked;
+        mKLTTracker.Track(mvPyrPrev, mvPyrCurr, vLastPts, vCurrPts, vbTracked);
+
+        vector<cv::Point2f> vTrackedPts;
+        vector<float> vuRightGuess;
+        vKeys.reserve(vLastIdx.size());
+        vMatchedIndices.reserve(vLastIdx.size());
+        for(size_t i=0; i<vLastIdx.size(); i++)
+        {
+            if(!vbTracked[i])
+                continue;
+
+            const int idx = vLastIdx[i];
+            // The keypoint keeps its octave, size and angle
+            cv::KeyPoint kp = mLastFrame.mvKeys[idx];
+            kp.pt = vCurrPts[i];
+            vKeys.push_back(kp);
+            vMatchedIndices.push_back(idx);
+
+            // The track starts where the keypoint was in the last ORB frame
+            if(mLastFrame.mbIsKLTFrame && mLastFrame.mvKLTOriginPts.size()==static_cast<size_t>(mLastFrame.N))
+                vOriginPts.push_back(mLastFrame.mvKLTOriginPts[idx]);
+            else
+                vOriginPts.push_back(vLastPts[i]);
+
+            if(bStereo && mbKLTStereoDepth)
+            {
+                // Expect the same disparity as in the last frame
+                const float uRLast = mLastFrame.mvuRight[idx];
+                vTrackedPts.push_back(vCurrPts[i]);
+                vuRightGuess.push_back(uRLast>=0 ? vCurrPts[i].x - (vLastPts[i].x - uRLast) : -1.0f);
+            }
+        }
+
+        if(vKeys.size() < nMinPoints)
+        {
+            mbKLTNeedKeyFrame = true;
+            return false;
+        }
+
+        if(bStereo && mbKLTStereoDepth)
+        {
+            vector<cv::Mat> vPyrRight;
+            mKLTTracker.BuildPyramid(mImGrayRight, vPyrRight);
+            mKLTTracker.TrackStereo(mvPyrCurr, vPyrRight, vTrackedPts, vuRightGuess, vuRight);
+        }
+    }
+
+    {
+        ScopedTimer t("KLT_Frame_Initialization");
+        if(bStereo)
+            mCurrentFrame = Frame(mImGray,mImGrayRight,timestamp,mpORBextractorLeft,mpORBextractorRight,mpORBVocabulary,mK,mDistCoef,mbf,mThDepth,mpCamera,
+                                  nullptr, IMU::Calib(), false);
+        else
+            mCurrentFrame = Frame(mImGray,timestamp,mpORBextractorLeft,mpORBVocabulary,mpCamera,mDistCoef,mbf,mThDepth,
+                                  nullptr, IMU::Calib(), false);
+        mCurrentFrame.InitFromKLT(vKeys, vMatchedIndices, vuRight, mLastFrame);
+        mCurrentFrame.mvKLTOriginPts = vOriginPts;
+    }
+
+#ifdef REGISTER_TIMES
+    // Same format as the other threads' timeline lines, for the Gantt chart
+    std::chrono::steady_clock::time_point time_EndKLT = std::chrono::steady_clock::now();
+    fprintf(stderr, "TIMELINE,KLT,%.6f,%.6f\n", std::chrono::duration<double>(time_StartKLT.time_since_epoch()).count(), std::chrono::duration<double>(time_EndKLT.time_since_epoch()).count());
+#endif
+
+    mnFramesSinceAnchor++;
+
+    return true;
+}
+
+void Tracking::CreateAnchorFrame(const double &timestamp)
+{
+    ScopedTimer t("ORB_Feature_Extraction");
+    if(mSensor == System::STEREO)
+        mCurrentFrame = Frame(mImGray,mImGrayRight,timestamp,mpORBextractorLeft,mpORBextractorRight,mpORBVocabulary,mK,mDistCoef,mbf,mThDepth,mpCamera);
+    else
+        mCurrentFrame = Frame(mImGray,timestamp,mpORBextractorLeft,mpORBVocabulary,mpCamera,mDistCoef,mbf,mThDepth);
+
+    mnFramesSinceAnchor = 0;
+}
+
+bool Tracking::RetrackWithORB()
+{
+    const double timestamp = mCurrentFrame.mTimeStamp;
+    const string nameFile = mCurrentFrame.mNameFile;
+    const int nDataset = mCurrentFrame.mnDataset;
+
+    CreateAnchorFrame(timestamp);
+    mCurrentFrame.mNameFile = nameFile;
+    mCurrentFrame.mnDataset = nDataset;
+    mbKLTNeedKeyFrame = true;
+
+#ifdef REGISTER_TIMES
+    vdORBExtract_ms.back() = mCurrentFrame.mTimeORB_Ext;
+    if(mSensor == System::STEREO)
+        vdStereoMatch_ms.back() = mCurrentFrame.mTimeStereoMatch;
+#endif
+
+    return TrackAfterKLT();
+}
+
+bool Tracking::TrackAfterKLT()
+{
+    if(!mbVelocity || mCurrentFrame.mnId<mnLastRelocFrameId+2)
+        return TrackReferenceKeyFrame();
+
+    return TrackWithLocalMapPoints() || TrackWithMotionModel() || TrackReferenceKeyFrame();
+}
+
+bool Tracking::TrackWithLocalMapPoints()
+{
+    ORBmatcher matcher(0.8);
+
     // Update last frame pose according to its reference keyframe
     UpdateLastFrame();
 
     // Initial pose prediction using constant velocity model
     mCurrentFrame.SetPose(mVelocity * mLastFrame.GetPose());
 
-    // We already have mCurrentFrame.mvpMapPoints populated by InitFromKLT.
-    // Count how many we have:
+    fill(mCurrentFrame.mvpMapPoints.begin(),mCurrentFrame.mvpMapPoints.end(),static_cast<MapPoint*>(NULL));
+
+    // Project the local map of the previous frames into this frame
+    int nToMatch = 0;
+    for(vector<MapPoint*>::iterator vit=mvpLocalMapPoints.begin(), vend=mvpLocalMapPoints.end(); vit!=vend; vit++)
+    {
+        MapPoint* pMP = *vit;
+        if(pMP->isBad())
+            continue;
+        if(mCurrentFrame.isInFrustum(pMP,0.5))
+            nToMatch++;
+    }
+
+    if(nToMatch<20)
+        return false;
+
+    // The pose is only a prediction, so the search window is wider than in SearchLocalPoints
+    int th = 5;
+    int nmatches = matcher.SearchByProjection(mCurrentFrame, mvpLocalMapPoints, th, mpLocalMapper->mbFarPoints, mpLocalMapper->mThFarPoints);
+
+    if(nmatches<20)
+        return false;
+
+    // Optimize frame pose with all matches
+    Optimizer::PoseOptimization(&mCurrentFrame);
+
+    // Discard outliers
+    int nmatchesMap = 0;
+    for(int i =0; i<mCurrentFrame.N; i++)
+    {
+        if(mCurrentFrame.mvpMapPoints[i])
+        {
+            if(mCurrentFrame.mvbOutlier[i])
+            {
+                MapPoint* pMP = mCurrentFrame.mvpMapPoints[i];
+
+                mCurrentFrame.mvpMapPoints[i]=static_cast<MapPoint*>(NULL);
+                mCurrentFrame.mvbOutlier[i]=false;
+                pMP->mbTrackInView = false;
+                pMP->mnLastFrameSeen = mCurrentFrame.mnId;
+                nmatches--;
+            }
+            else if(mCurrentFrame.mvpMapPoints[i]->Observations()>0)
+                nmatchesMap++;
+        }
+    }
+
+    return nmatchesMap>=10;
+}
+
+bool Tracking::TrackWithKLT()
+{
+    // Update last frame pose according to its reference keyframe
+    UpdateLastFrame();
+
+    // Initial pose prediction using constant velocity model
+    if(mbVelocity)
+        mCurrentFrame.SetPose(mVelocity * mLastFrame.GetPose());
+    else
+        mCurrentFrame.SetPose(mLastFrame.GetPose());
+
+    // mCurrentFrame.mvpMapPoints was filled by InitFromKLT with the map points of the last frame.
+    // Local Mapping might have replaced or removed some of them in the meantime.
     int nmatches = 0;
     for(int i = 0; i < mCurrentFrame.N; i++)
     {
-        if(mCurrentFrame.mvpMapPoints[i])
+        MapPoint* pMP = mCurrentFrame.mvpMapPoints[i];
+        if(!pMP)
+            continue;
+
+        MapPoint* pRep = pMP->GetReplaced();
+        if(pRep)
+            pMP = pRep;
+
+        if(pMP->isBad())
+            pMP = static_cast<MapPoint*>(NULL);
+        else
             nmatches++;
+
+        mCurrentFrame.mvpMapPoints[i] = pMP;
     }
 
-    if(nmatches < 20)
+    if(nmatches < mnKLTMinInliers)
     {
         Verbose::PrintMess("Not enough KLT matches for Pose Optimization!!", Verbose::VERBOSITY_NORMAL);
         return false;
@@ -3094,15 +3376,14 @@ bool Tracking::TrackWithKLT()
         }
     }
 
-    std::cout << "[KLT] Pose optimization inliers: " << nmatchesMap << " / " << nmatches << std::endl;
-
+    // With too few inliers the frame is processed again with ORB (see Track)
     if(mbOnlyTracking)
     {
         mbVO = nmatchesMap < 10;
-        return nmatches > 20;
+        return nmatches >= mnKLTMinInliers;
     }
 
-    return nmatchesMap >= 10;
+    return nmatchesMap >= mnKLTMinInliers;
 }
 
 bool Tracking::TrackLocalMap()
@@ -3186,6 +3467,12 @@ bool Tracking::TrackLocalMap()
     // Decide if the tracking was succesful
     // More restrictive if there was a relocalization recently
     mpLocalMapper->mnMatchesInliers=mnMatchesInliers;
+
+    // A KLT frame cannot gain new matches from the local map, so its limit is the KLT one.
+    // Below it the frame is processed again with ORB (see Track).
+    if(mCurrentFrame.mbIsKLTFrame)
+        return mnMatchesInliers>=mnKLTMinInliers;
+
     if(mCurrentFrame.mnId<mnLastRelocFrameId+mMaxFrames && mnMatchesInliers<50)
         return false;
 
@@ -3346,7 +3633,10 @@ bool Tracking::NeedNewKeyFrame()
     else
         c4=false;
 
-    if(((c1a||c1b||c1c) && c2)||c3 ||c4)
+    // The KLT tracks ran out and this frame extracted ORB again
+    const bool c5 = mbKLTNeedKeyFrame;
+
+    if(((c1a||c1b||c1c) && c2)||c3 ||c4||c5)
     {
         // If the mapping accepts keyframes, insert keyframe.
         // Otherwise send a signal to interrupt BA

@@ -27,7 +27,7 @@
 namespace ORB_SLAM3
 {
 
-FrameDrawer::FrameDrawer(Atlas* pAtlas):both(false),mpAtlas(pAtlas)
+FrameDrawer::FrameDrawer(Atlas* pAtlas):both(false),mbKLTFrame(false),mpAtlas(pAtlas)
 {
     mState=Tracking::SYSTEM_NOT_READY;
     mIm = cv::Mat(480,640,CV_8UC3, cv::Scalar(0,0,0));
@@ -44,6 +44,7 @@ cv::Mat FrameDrawer::DrawFrame(float imageScale)
     vector<pair<cv::Point2f, cv::Point2f> > vTracks;
     int state; // Tracking state
     vector<float> vCurrentDepth;
+    vector<cv::Point2f> vKLTOriginPts;
     float thDepth;
 
     Frame currentFrame;
@@ -79,6 +80,7 @@ cv::Mat FrameDrawer::DrawFrame(float imageScale)
             vCurrentKeys = mvCurrentKeys;
             vbVO = mvbVO;
             vbMap = mvbMap;
+            vKLTOriginPts = mvKLTOriginPts;
 
             currentFrame = mCurrentFrame;
             vpLocalMap = mvpLocalMap;
@@ -177,6 +179,10 @@ cv::Mat FrameDrawer::DrawFrame(float imageScale)
                     pt2.x=vCurrentKeys[i].pt.x+r;
                     pt2.y=vCurrentKeys[i].pt.y+r;
                 }
+
+                // KLT frame: the line from where the keypoint was in the last ORB frame to where it is now
+                if(i < static_cast<int>(vKLTOriginPts.size()))
+                    cv::line(im, vKLTOriginPts[i]/imageScale, point, cv::Scalar(0,255,255), 1, cv::LINE_AA);
 
                 // This is a match to a MapPoint in the map
                 if(vbMap[i])
@@ -345,6 +351,7 @@ void FrameDrawer::DrawTextInfo(cv::Mat &im, int nState, cv::Mat &imText)
         int nKFs = mpAtlas->KeyFramesInMap();
         int nMPs = mpAtlas->MapPointsInMap();
         s << "Maps: " << nMaps << ", KFs: " << nKFs << ", MPs: " << nMPs << ", Matches: " << mnTracked;
+        s << (mbKLTFrame ? " | KLT frame" : " | ORB frame");
         if(mnTrackedVO>0)
             s << ", + VO matches: " << mnTrackedVO;
     }
@@ -387,6 +394,8 @@ void FrameDrawer::Update(Tracking *pTracker)
     mvbVO = vector<bool>(N,false);
     mvbMap = vector<bool>(N,false);
     mbOnlyTracking = pTracker->mbOnlyTracking;
+    mbKLTFrame = pTracker->mCurrentFrame.mbIsKLTFrame;
+    mvKLTOriginPts = pTracker->mCurrentFrame.mvKLTOriginPts;
 
     //Variables for the new visualization
     mCurrentFrame = pTracker->mCurrentFrame;

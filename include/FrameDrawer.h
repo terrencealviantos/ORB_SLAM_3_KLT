@@ -61,6 +61,9 @@ protected:
     int N;
     vector<cv::KeyPoint> mvCurrentKeys,mvCurrentKeysRight;
     vector<bool> mvbMap, mvbVO;
+    // KLT frames: position of each keypoint in the last ORB frame, empty for ORB frames
+    vector<cv::Point2f> mvKLTOriginPts;
+    bool mbKLTFrame;
     bool mbOnlyTracking;
     int mnTracked, mnTrackedVO;
     vector<cv::KeyPoint> mvIniKeys;

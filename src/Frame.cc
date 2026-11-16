@@ -70,7 +70,7 @@ Frame::Frame(const Frame &frame)
      monoLeft(frame.monoLeft), monoRight(frame.monoRight), mvLeftToRightMatch(frame.mvLeftToRightMatch),
      mvRightToLeftMatch(frame.mvRightToLeftMatch), mvStereo3Dpoints(frame.mvStereo3Dpoints),
      mTlr(frame.mTlr), mRlr(frame.mRlr), mtlr(frame.mtlr), mTrl(frame.mTrl),
-     mTcw(frame.mTcw), mbHasPose(false), mbHasVelocity(false)
+     mTcw(frame.mTcw), mbHasPose(false), mbHasVelocity(false), mbIsKLTFrame(frame.mbIsKLTFrame)
 {
     for(int i=0;i<FRAME_GRID_COLS;i++)
         for(int j=0; j<FRAME_GRID_ROWS; j++){
@@ -88,6 +88,8 @@ Frame::Frame(const Frame &frame)
         SetVelocity(frame.GetVelocity());
     }
 
+    mvKLTOriginPts = frame.mvKLTOriginPts;
+
     mmProjectPoints = frame.mmProjectPoints;
     mmMatchedInImage = frame.mmMatchedInImage;
 
@@ -98,7 +100,7 @@ Frame::Frame(const Frame &frame)
 }
 
 
-Frame::Frame(const cv::Mat &imLeft, const cv::Mat &imRight, const double &timeStamp, ORBextractor* extractorLeft, ORBextractor* extractorRight, ORBVocabulary* voc, cv::Mat &K, cv::Mat &distCoef, const float &bf, const float &thDepth, GeometricCamera* pCamera, Frame* pPrevF, const IMU::Calib &ImuCalib)
+Frame::Frame(const cv::Mat &imLeft, const cv::Mat &imRight, const double &timeStamp, ORBextractor* extractorLeft, ORBextractor* extractorRight, ORBVocabulary* voc, cv::Mat &K, cv::Mat &distCoef, const float &bf, const float &thDepth, GeometricCamera* pCamera, Frame* pPrevF, const IMU::Calib &ImuCalib, bool bExtractORB)
     :mpcpi(NULL), mpORBvocabulary(voc),mpORBextractorLeft(extractorLeft),mpORBextractorRight(extractorRight), mTimeStamp(timeStamp), mK(K.clone()), mK_(Converter::toMatrix3f(K)), mDistCoef(distCoef.clone()), mbf(bf), mThDepth(thDepth),
      mImuCalib(ImuCalib), mpImuPreintegrated(NULL), mpPrevFrame(pPrevF),mpImuPreintegratedFrame(NULL), mpReferenceKF(static_cast<KeyFrame*>(NULL)), mbIsSet(false), mbImuPreintegrated(false),
      mpCamera(pCamera) ,mpCamera2(nullptr), mbHasPose(false), mbHasVelocity(false)
@@ -115,35 +117,43 @@ Frame::Frame(const cv::Mat &imLeft, const cv::Mat &imRight, const double &timeSt
     mvLevelSigma2 = mpORBextractorLeft->GetScaleSigmaSquares();
     mvInvLevelSigma2 = mpORBextractorLeft->GetInverseScaleSigmaSquares();
 
-    // ORB extraction
+    if(bExtractORB)
+    {
+        // ORB extraction
 #ifdef REGISTER_TIMES
-    std::chrono::steady_clock::time_point time_StartExtORB = std::chrono::steady_clock::now();
+        std::chrono::steady_clock::time_point time_StartExtORB = std::chrono::steady_clock::now();
 #endif
-    thread threadLeft(&Frame::ExtractORB,this,0,imLeft,0,0);
-    thread threadRight(&Frame::ExtractORB,this,1,imRight,0,0);
-    threadLeft.join();
-    threadRight.join();
+        thread threadLeft(&Frame::ExtractORB,this,0,imLeft,0,0);
+        thread threadRight(&Frame::ExtractORB,this,1,imRight,0,0);
+        threadLeft.join();
+        threadRight.join();
 #ifdef REGISTER_TIMES
-    std::chrono::steady_clock::time_point time_EndExtORB = std::chrono::steady_clock::now();
+        std::chrono::steady_clock::time_point time_EndExtORB = std::chrono::steady_clock::now();
 
-    mTimeORB_Ext = std::chrono::duration_cast<std::chrono::duration<double,std::milli> >(time_EndExtORB - time_StartExtORB).count();
+        mTimeORB_Ext = std::chrono::duration_cast<std::chrono::duration<double,std::milli> >(time_EndExtORB - time_StartExtORB).count();
 #endif
 
-    N = mvKeys.size();
-    if(mvKeys.empty())
-        return;
+        N = mvKeys.size();
+        if(mvKeys.empty())
+            return;
 
-    UndistortKeyPoints();
+        UndistortKeyPoints();
 
 #ifdef REGISTER_TIMES
-    std::chrono::steady_clock::time_point time_StartStereoMatches = std::chrono::steady_clock::now();
+        std::chrono::steady_clock::time_point time_StartStereoMatches = std::chrono::steady_clock::now();
 #endif
-    ComputeStereoMatches();
+        ComputeStereoMatches();
 #ifdef REGISTER_TIMES
-    std::chrono::steady_clock::time_point time_EndStereoMatches = std::chrono::steady_clock::now();
+        std::chrono::steady_clock::time_point time_EndStereoMatches = std::chrono::steady_clock::now();
 
-    mTimeStereoMatch = std::chrono::duration_cast<std::chrono::duration<double,std::milli> >(time_EndStereoMatches - time_StartStereoMatches).count();
+        mTimeStereoMatch = std::chrono::duration_cast<std::chrono::duration<double,std::milli> >(time_EndStereoMatches - time_StartStereoMatches).count();
 #endif
+    }
+    else
+    {
+        // Keypoints are filled in later by InitFromKLT
+        N = 0;
+    }
 
     mvpMapPoints = vector<MapPoint*>(N,static_cast<MapPoint*>(NULL));
     mvbOutlier = vector<bool>(N,false);
@@ -194,7 +204,8 @@ Frame::Frame(const cv::Mat &imLeft, const cv::Mat &imRight, const double &timeSt
     monoLeft = -1;
     monoRight = -1;
 
-    AssignFeaturesToGrid();
+    if(bExtractORB)
+        AssignFeaturesToGrid();
 }
 
 Frame::Frame(const cv::Mat &imGray, const cv::Mat &imDepth, const double &timeStamp, ORBextractor* extractor,ORBVocabulary* voc, cv::Mat &K, cv::Mat &distCoef, const float &bf, const float &thDepth, GeometricCamera* pCamera,Frame* pPrevF, const IMU::Calib &ImuCalib)
@@ -397,19 +408,20 @@ Frame::Frame(const cv::Mat &imGray, const double &timeStamp, ORBextractor* extra
     mpMutexImu = new std::mutex();
 }
 
-void Frame::InitFromKLT(const std::vector<cv::KeyPoint> &keys, const std::vector<int> &matchedIndices, const Frame &prevFrame)
+void Frame::InitFromKLT(const std::vector<cv::KeyPoint> &keys, const std::vector<int> &matchedIndices, const std::vector<float> &vuRight, const Frame &prevFrame)
 {
     N = keys.size();
     mvKeys = keys;
     mbIsKLTFrame = true;
 
-    mvKeysUn.resize(N);
     mDescriptors = cv::Mat(N, 32, CV_8U);
-    mvpMapPoints.resize(N, static_cast<MapPoint*>(NULL));
-    mvbOutlier.resize(N, false);
-    mvuRight.resize(N, -1);
-    mvDepth.resize(N, -1);
+    mvpMapPoints.assign(N, static_cast<MapPoint*>(NULL));
+    mvbOutlier.assign(N, false);
+    mvuRight.assign(N, -1);
+    mvDepth.assign(N, -1);
+    mnCloseMPs = 0;
 
+    // The keypoint keeps the descriptor and the map point it had in the previous frame
     for (int i = 0; i < N; ++i)
     {
         int prevIdx = matchedIndices[i];
@@ -418,6 +430,29 @@ void Frame::InitFromKLT(const std::vector<cv::KeyPoint> &keys, const std::vector
     }
 
     UndistortKeyPoints();
+
+    // Stereo: depth from the disparity found by the left-right KLT
+    if(!vuRight.empty())
+    {
+        for (int i = 0; i < N; ++i)
+        {
+            if(vuRight[i] < 0)
+                continue;
+
+            const float disparity = mvKeysUn[i].pt.x - vuRight[i];
+            if(disparity > 0)
+            {
+                mvuRight[i] = vuRight[i];
+                mvDepth[i] = mbf/disparity;
+            }
+        }
+    }
+
+#ifdef REGISTER_TIMES
+    mTimeORB_Ext = 0;
+    mTimeStereoMatch = 0;
+#endif
+
     AssignFeaturesToGrid();
 }
 

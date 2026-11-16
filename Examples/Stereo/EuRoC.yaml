@@ -94,3 +94,20 @@ Viewer.ViewpointZ: -1.8
 Viewer.ViewpointF: 500.0
 Viewer.imageViewScale: 1.0
 
+#--------------------------------------------------------------------------------------------
+# KLT hybrid tracking
+#--------------------------------------------------------------------------------------------
+# ORB is extracted only in keyframes. In between, the keyframe's ORB keypoints are tracked
+# with KLT until fewer than MinInliers are left; that frame extracts ORB and becomes a keyframe.
+KLT.MinInliers: 10
+# Limit on the frames between two ORB frames: 0 = no limit, 1 = ORB in every frame (KLT off)
+KLT.MaxFrames: 5
+# Also extract ORB when fewer than this fraction of the keyframe's points are tracked (0 = off)
+KLT.MinTrackedRatio: 0.0
+# Stereo: depth of the tracked points from a left-right KLT (1) or map points only (0)
+KLT.StereoDepth: 1
+# Optical flow: pyramid levels, window size, forward-backward error (pixels), corner quality
+KLT.Levels: 3
+KLT.WinSize: 21
+KLT.FBThreshold: 1.0
+KLT.MinEigThreshold: 0.0001

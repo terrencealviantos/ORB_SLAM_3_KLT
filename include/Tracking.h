@@ -211,6 +211,18 @@ protected:
     void UpdateLastFrame();
     bool TrackWithMotionModel();
     bool TrackWithKLT();
+
+    // Build mCurrentFrame from mImGray (and mImGrayRight in stereo).
+    // CreateKLTFrame tracks the last frame's keypoints with KLT and returns false
+    // if this frame has to be an anchor; CreateAnchorFrame runs the full ORB extraction.
+    bool CreateKLTFrame(const double &timestamp);
+    void CreateAnchorFrame(const double &timestamp);
+    // Process a KLT frame that could not be tracked again, this time with the full ORB extraction
+    bool RetrackWithORB();
+    // Track an ORB frame that follows KLT frames. The last frame has only the few points that
+    // KLT kept, so the map points are searched in the local map with the predicted pose.
+    bool TrackAfterKLT();
+    bool TrackWithLocalMapPoints();
     bool PredictStateIMU();
 
     bool Relocalization();
@@ -264,12 +276,29 @@ protected:
     ORBextractor* mpIniORBextractor;
 
     // KLT
-    KLTTracker mKLTTracker{2, 0.03f, false};
+    KLTTracker mKLTTracker;
     cv::Mat mImGrayPrev;
+    cv::Mat mImGrayRight;
+    // Optical flow pyramids of the previous and the current left image
+    std::vector<cv::Mat> mvPyrPrev, mvPyrCurr;
 
     // KLT hybrid tracking
-    int mnFramesSinceKeyFrame;
+    // ORB is extracted only in anchor frames, which are inserted as keyframes.
+    // The frames in between track the anchor's keypoints with KLT until fewer than
+    // mnKLTMinInliers are left.
+    int mnFramesSinceAnchor;
+    // Optional limit: 0 = no limit, 1 = ORB in every frame (KLT disabled),
+    // N = an anchor frame at least every N frames
     int mnKLTMaxFrames;
+    // The current anchor frame was created because the KLT tracks ran out: insert it as keyframe
+    bool mbKLTNeedKeyFrame;
+    // Number of tracked keypoints at the anchor
+    int mnAnchorPoints;
+    // A KLT frame needs at least this many points, and this fraction of the anchor's points (0 = not used)
+    int mnKLTMinInliers;
+    float mfKLTMinTrackedRatio;
+    // Stereo: get the depth of the tracked points with a left-right KLT
+    bool mbKLTStereoDepth;
 
     //BoW
     ORBVocabulary* mpORBVocabulary;
