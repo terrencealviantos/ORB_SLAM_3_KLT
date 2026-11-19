@@ -287,16 +287,17 @@ protected:
     // The frames in between track the anchor's keypoints with KLT until fewer than
     // mnKLTMinInliers are left.
     int mnFramesSinceAnchor;
-    // Optional limit: 0 = no limit, 1 = ORB in every frame (KLT disabled),
-    // N = an anchor frame at least every N frames
-    int mnKLTMaxFrames;
     // The current anchor frame was created because the KLT tracks ran out: insert it as keyframe
     bool mbKLTNeedKeyFrame;
-    // Number of tracked keypoints at the anchor
-    int mnAnchorPoints;
-    // A KLT frame needs at least this many points, and this fraction of the anchor's points (0 = not used)
+    // A KLT frame needs at least this many tracked points and pose inliers
     int mnKLTMinInliers;
+    // ... and at least this fraction of the points of the last ORB frame (0: not used)
     float mfKLTMinTrackedRatio;
+    // Number of points handed to KLT by the last ORB frame
+    int mnAnchorPoints;
+    // Point counts of the last KLT attempt (-1: not reached): map points of the last frame, points left after optical flow
+    int mnKLTInput;
+    int mnKLTTracked;
     // Stereo: get the depth of the tracked points with a left-right KLT
     bool mbKLTStereoDepth;
 

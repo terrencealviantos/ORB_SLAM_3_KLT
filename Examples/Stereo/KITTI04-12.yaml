@@ -67,10 +67,6 @@ Viewer.ViewpointF: 2000.0
 # ORB is extracted only in keyframes. In between, the keyframe's ORB keypoints are tracked
 # with KLT until fewer than MinInliers are left; that frame extracts ORB and becomes a keyframe.
 KLT.MinInliers: 10
-# Limit on the frames between two ORB frames: 0 = no limit, 1 = ORB in every frame (KLT off)
-KLT.MaxFrames: 0
-# Also extract ORB when fewer than this fraction of the keyframe's points are tracked (0 = off)
-KLT.MinTrackedRatio: 0.0
 # Stereo: depth of the tracked points from a left-right KLT (1) or map points only (0)
 KLT.StereoDepth: 1
 # Optical flow: pyramid levels, window size, forward-backward error (pixels), corner quality

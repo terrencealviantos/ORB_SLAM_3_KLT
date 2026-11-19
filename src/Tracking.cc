@@ -66,7 +66,7 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
     mbReadyToInitializate(false), mpSystem(pSys), mpViewer(NULL), bStepByStep(false),
     mpFrameDrawer(pFrameDrawer), mpMapDrawer(pMapDrawer), mpAtlas(pAtlas), mnLastRelocFrameId(0), time_recently_lost(5.0),
     mnInitialFrameId(0), mbCreatedMap(false), mnFirstFrameId(0), mpCamera2(nullptr), mpLastKeyFrame(static_cast<KeyFrame*>(NULL)),
-    mnFramesSinceAnchor(0), mnKLTMaxFrames(0), mbKLTNeedKeyFrame(false), mnAnchorPoints(0), mnKLTMinInliers(10), mfKLTMinTrackedRatio(0.0f), mbKLTStereoDepth(true)
+    mnFramesSinceAnchor(0), mbKLTNeedKeyFrame(false), mnKLTMinInliers(10), mfKLTMinTrackedRatio(0.0f), mnAnchorPoints(0), mbKLTStereoDepth(true), mnKLTInput(-1), mnKLTTracked(-1)
 {
     // Load camera parameters from settings file
     if(settings){
@@ -121,9 +121,7 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
         int nLevels = 3, nWinSize = 21;
         float fbThreshold = 1.0f, minEigThreshold = 1e-4f;
 
-        cv::FileNode node = fSettings["KLT.MaxFrames"];
-        if(!node.empty()) mnKLTMaxFrames = (int)node;
-        node = fSettings["KLT.MinInliers"];
+        cv::FileNode node = fSettings["KLT.MinInliers"];
         if(!node.empty()) mnKLTMinInliers = (int)node;
         node = fSettings["KLT.MinTrackedRatio"];
         if(!node.empty()) mfKLTMinTrackedRatio = (float)node;
@@ -141,14 +139,8 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
         mKLTTracker.SetParameters(nLevels, nWinSize, fbThreshold, minEigThreshold);
 
         cout << endl << "KLT Parameters: " << endl;
-        if(mnKLTMaxFrames==1)
-            cout << "- KLT disabled: ORB is extracted in every frame" << endl;
-        else if(mnKLTMaxFrames>1)
-            cout << "- ORB frame at least every: " << mnKLTMaxFrames << " frames" << endl;
-        else
-            cout << "- No limit on the number of KLT frames between ORB frames" << endl;
         cout << "- New ORB keyframe when fewer points are tracked than: " << mnKLTMinInliers << endl;
-        cout << "- Minimum tracked ratio: " << mfKLTMinTrackedRatio << endl;
+        cout << "- New ORB keyframe when fewer than this fraction of the points of the last ORB frame are tracked: " << mfKLTMinTrackedRatio << endl;
         cout << "- Stereo depth from left-right KLT: " << mbKLTStereoDepth << endl;
         cout << "- Pyramid levels: " << nLevels << endl;
         cout << "- Window size: " << nWinSize << endl;
@@ -1578,12 +1570,9 @@ Sophus::SE3f Tracking::GrabImageStereo(const cv::Mat &imRectLeft, const cv::Mat 
 #endif
 
     // Keep the left image (and its pyramid, if it was built) for the next frame's KLT
-    if(mnKLTMaxFrames!=1)
-    {
-        mImGrayPrev = mImGray.clone();
-        mvPyrPrev.swap(mvPyrCurr);
-        mvPyrCurr.clear();
-    }
+    mImGrayPrev = mImGray.clone();
+    mvPyrPrev.swap(mvPyrCurr);
+    mvPyrCurr.clear();
 
     //cout << "Tracking start" << endl;
     {
@@ -1706,12 +1695,9 @@ Sophus::SE3f Tracking::GrabImageMonocular(const cv::Mat &im, const double &times
 #endif
 
     // Keep the image (and its pyramid, if it was built) for the next frame's KLT
-    if(mnKLTMaxFrames!=1)
-    {
-        mImGrayPrev = mImGray.clone();
-        mvPyrPrev.swap(mvPyrCurr);
-        mvPyrCurr.clear();
-    }
+    mImGrayPrev = mImGray.clone();
+    mvPyrPrev.swap(mvPyrCurr);
+    mvPyrCurr.clear();
 
     lastID = mCurrentFrame.mnId;
     {
@@ -2392,6 +2378,17 @@ void Tracking::Track()
                 if(mCurrentFrame.mvpMapPoints[i] && mCurrentFrame.mvbOutlier[i])
                     mCurrentFrame.mvpMapPoints[i]=static_cast<MapPoint*>(NULL);
             }
+        }
+
+        // Point counts of this frame, for the evaluation:
+        // KLTPOINTS,frame id,timestamp,type (K: KLT frame, O: ORB frame after KLT, V: ORB frame tracked as in ORB-SLAM3),
+        // map points of the last frame given to KLT, points left after optical flow (-1: no KLT attempt),
+        // map point inliers after tracking (only valid if tracked), keyframe inserted (0/1), tracked (0/1)
+        {
+            const char cType = mCurrentFrame.mbIsKLTFrame ? 'K' : (mbKLTNeedKeyFrame ? 'O' : 'V');
+            const int bKF = (mpLastKeyFrame && mpLastKeyFrame->mnFrameId==mCurrentFrame.mnId) ? 1 : 0;
+            fprintf(stderr, "KLTPOINTS,%lu,%.6f,%c,%d,%d,%d,%d,%d\n", mCurrentFrame.mnId, mCurrentFrame.mTimeStamp, cType,
+                    mnKLTInput, mnKLTTracked, mnMatchesInliers, bKF, bOK ? 1 : 0);
         }
 
         // Reset if the camera get lost soon after initialization
@@ -3076,20 +3073,15 @@ bool Tracking::TrackWithMotionModel()
 bool Tracking::CreateKLTFrame(const double &timestamp)
 {
     mbKLTNeedKeyFrame = false;
+    mnKLTInput = -1;
+    mnKLTTracked = -1;
 
-    if(mnKLTMaxFrames==1 || mState!=OK || mbOnlyTracking || mImGrayPrev.empty() || mImGrayPrev.size()!=mImGray.size() || mLastFrame.N==0)
+    if(mState!=OK || mbOnlyTracking || mImGrayPrev.empty() || mImGrayPrev.size()!=mImGray.size() || mLastFrame.N==0)
         return false;
 
     // Like the motion model, KLT needs the pose and the velocity of the last frame
     if(!mbVelocity || !mLastFrame.mpReferenceKF || mlRelativeFramePoses.empty())
         return false;
-
-    // Optional limit on the number of frames without ORB
-    if(mnKLTMaxFrames>1 && mnFramesSinceAnchor+1 >= mnKLTMaxFrames)
-    {
-        mbKLTNeedKeyFrame = true;
-        return false;
-    }
 
     // Right after a relocalization the frame is tracked against the reference keyframe
     if(mLastFrame.mnId < mnLastRelocFrameId+1)
@@ -3109,9 +3101,11 @@ bool Tracking::CreateKLTFrame(const double &timestamp)
         vLastPts.push_back(mLastFrame.mvKeys[i].pt);
     }
 
+    mnKLTInput = vLastIdx.size();
+    // Points handed to KLT by the last ORB frame
     if(mnFramesSinceAnchor==0)
         mnAnchorPoints = vLastIdx.size();
-
+    // An ORB frame is needed when fewer than max(N_inl, r * N_a) points are left
     const size_t nMinPoints = max(static_cast<size_t>(mnKLTMinInliers), static_cast<size_t>(mfKLTMinTrackedRatio*mnAnchorPoints));
     // Too few points left: this frame extracts ORB and becomes a keyframe
     if(vLastIdx.size() < nMinPoints)
@@ -3172,6 +3166,7 @@ bool Tracking::CreateKLTFrame(const double &timestamp)
             }
         }
 
+        mnKLTTracked = vKeys.size();
         if(vKeys.size() < nMinPoints)
         {
             mbKLTNeedKeyFrame = true;
