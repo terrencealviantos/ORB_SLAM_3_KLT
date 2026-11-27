@@ -457,6 +457,42 @@ void Frame::InitFromKLT(const std::vector<cv::KeyPoint> &keys, const std::vector
 }
 
 
+void Frame::AddKLTMapPoints(const std::vector<cv::KeyPoint> &keys, const std::vector<float> &vuRight, const std::vector<MapPoint*> &vpMPs)
+{
+    const int N0 = N;
+    for(size_t k = 0; k < keys.size(); k++)
+    {
+        mvKeys.push_back(keys[k]);
+        mvpMapPoints.push_back(vpMPs[k]);
+        mvbOutlier.push_back(false);
+        mDescriptors.push_back(vpMPs[k]->GetDescriptor());
+        mvuRight.push_back(-1);
+        mvDepth.push_back(-1);
+        mvKLTOriginPts.push_back(keys[k].pt);
+    }
+    N = mvKeys.size();
+
+    UndistortKeyPoints();
+
+    for(int i = N0; i < N; i++)
+    {
+        const float uR = vuRight[i-N0];
+        if(uR >= 0)
+        {
+            const float disparity = mvKeysUn[i].pt.x - uR;
+            if(disparity > 0)
+            {
+                mvuRight[i] = uR;
+                mvDepth[i] = mbf/disparity;
+            }
+        }
+
+        int nGridPosX, nGridPosY;
+        if(PosInGrid(mvKeysUn[i],nGridPosX,nGridPosY))
+            mGrid[nGridPosX][nGridPosY].push_back(i);
+    }
+}
+
 void Frame::AssignFeaturesToGrid()
 {
     // Fill matrix with points

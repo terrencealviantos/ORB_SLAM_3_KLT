@@ -71,6 +71,9 @@ public:
     // matchedIndices[i] is the index in prevFrame of keys[i]; vuRight holds the right x
     // coordinate of each key (-1 if unknown) and is empty for monocular.
     void InitFromKLT(const std::vector<cv::KeyPoint> &keys, const std::vector<int> &matchedIndices, const std::vector<float> &vuRight, const Frame &prevFrame);
+    // Append keypoints of a KLT frame that were found by aligning local map points
+    // (keypoint position, right x coordinate or -1, map point; the descriptor is the map point's)
+    void AddKLTMapPoints(const std::vector<cv::KeyPoint> &keys, const std::vector<float> &vuRight, const std::vector<MapPoint*> &vpMPs);
     bool mbIsKLTFrame = false;
     // KLT frames: where each keypoint was in the last ORB frame (for drawing the KLT track), same order as mvKeys
     std::vector<cv::Point2f> mvKLTOriginPts;

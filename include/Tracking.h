@@ -21,6 +21,7 @@
 #define TRACKING_H
 
 #include <opencv2/core/core.hpp>
+#include <opencv2/imgproc/imgproc.hpp>
 #include <opencv2/features2d/features2d.hpp>
 
 #include "Viewer.h"
@@ -233,6 +234,14 @@ protected:
 
     bool TrackLocalMap();
     void SearchLocalPoints();
+    // KLT frames: find local map points without descriptors, by aligning the patch of the
+    // keyframe that observed each point with KLT (SVO-style feature alignment)
+    void SearchLocalPointsKLT();
+    // Store the image pyramid of a new keyframe for the local map alignment
+    void StoreKeyFramePyramid(KeyFrame* pKF);
+    // The keyframe rule fired on a KLT frame: extract ORB in the same image and match the local
+    // map from the KLT pose. Returns false (and keeps the KLT frame) if too few matches are found.
+    bool UpgradeKLTFrameToKeyFrame();
 
     bool NeedNewKeyFrame();
     void CreateNewKeyFrame();
@@ -300,6 +309,46 @@ protected:
     int mnKLTTracked;
     // Stereo: get the depth of the tracked points with a left-right KLT
     bool mbKLTStereoDepth;
+    // Optical flow pyramid of the current right image (built when stereo depth is on)
+    std::vector<cv::Mat> mvPyrRightCurr;
+
+    // Local map alignment (KLT.LocalMapAlignment): KLT frames also find local map points by
+    // aligning keyframe patches, and the keyframe decision is the ORB-SLAM3 rule
+    bool mbKLTLocalMapAlignment;
+    // At most one new map point per cell of this size (pixels) without a tracked point
+    int mnKLTMapCellSize;
+    // Maximum distance (pixels) between the projected and the aligned position
+    float mfKLTMapSearchRadius;
+    // Maximum mean absolute intensity residual of an aligned patch
+    float mfKLTMapMaxResidual;
+    // Plain image pyramids of the keyframes' left images (reference patches) and their mean
+    // intensity, by keyframe id
+    std::map<long unsigned int, std::vector<cv::Mat> > mmKFPyramids;
+    std::map<long unsigned int, float> mmKFMeans;
+    // Efficiency and robustness of the KLT frames:
+    // track at most this many points, spread over a grid, longest-observed first (0: all)
+    int mnKLTMaxPoints;
+    // run the local map alignment only when fewer than this fraction of N_a are still tracked
+    float mfKLTAlignBelowRatio;
+    // start KLT at the position predicted by the motion model (retry failures from the last position)
+    bool mbKLTMotionPrediction;
+    // compensate global brightness changes between frames and between left and right image
+    bool mbKLTBrightnessCompensation;
+    // keyframe rule of KLT frames: weak tracking below this fraction of N_a (insert even if local mapping is busy)
+    float mfKLTWeakRatio;
+    // the local map was updated for the current frame
+    bool mbKLTLocalMapUpdated;
+    // points retried from the last position after the predicted start failed
+    int mnKLTRetried;
+    // Contrast enhancement of both stereo images before tracking (CLAHE.Enable), null if off
+    cv::Ptr<cv::CLAHE> mpCLAHE;
+    // Keyframe from a KLT frame in this frame: 'U' upgraded to a keyframe, 'u' upgrade failed
+    // (KLT frame kept), 0 none
+    char mcKLTUpgrade;
+    // Local map alignment in the current KLT frame: map points added, attempted, candidates
+    int mnKLTMapAligned;
+    int mnKLTMapAttempted;
+    int mnKLTMapCandidates;
 
     //BoW
     ORBVocabulary* mpORBVocabulary;

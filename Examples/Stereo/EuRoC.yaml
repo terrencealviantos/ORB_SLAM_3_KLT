@@ -95,13 +95,45 @@ Viewer.ViewpointF: 500.0
 Viewer.imageViewScale: 1.0
 
 #--------------------------------------------------------------------------------------------
+# Contrast enhancement of the input images (CLAHE), applied to both stereo images before tracking
+#--------------------------------------------------------------------------------------------
+CLAHE.Enable: 1
+CLAHE.ClipLimit: 3.0
+CLAHE.TileSize: 8
+
+#--------------------------------------------------------------------------------------------
 # KLT hybrid tracking
 #--------------------------------------------------------------------------------------------
-# ORB is extracted only in keyframes. In between, the keyframe's ORB keypoints are tracked
-# with KLT until fewer than MinInliers are left; that frame extracts ORB and becomes a keyframe.
+# ORB is extracted only in keyframes. In between, KLT tracks the map points of the last frame.
+# LocalMapAlignment 1: KLT frames also find local map points by aligning the affine-warped patch of
+# the keyframe that observed them (SVO-style feature alignment). Keyframe of a KLT frame: fewer than
+# MinTrackedRatio x the points of the last keyframe and local mapping idle (ORB-SLAM3's structure);
+# the KLT frame itself then extracts ORB and matches the local map from its KLT pose (kept as KLT
+# frame if that fails).
+# 0: the old ratio/threshold design (an ORB frame replaces the KLT frame).
+KLT.LocalMapAlignment: 1
+# At most one aligned map point per free cell of this size (pixels)
+KLT.MapCellSize: 20
+# Maximum distance (pixels) between a map point's projection and its aligned position
+KLT.MapSearchRadius: 8.0
+# Maximum mean absolute intensity residual of an aligned patch (after the brightness offset)
+KLT.MapMaxResidual: 12.0
+# A KLT frame needs at least this many tracked points and pose inliers, otherwise the frame
+# is processed again with ORB and becomes a keyframe
 KLT.MinInliers: 30
-# Also extract ORB when fewer than this fraction of the points of the last ORB frame are tracked (0 = off)
-KLT.MinTrackedRatio: 0.75
+# Keyframe when fewer than this fraction of the points of the last ORB frame are tracked (0 = off)
+KLT.MinTrackedRatio: 0.7
+# Efficiency/robustness of KLT frames:
+# track at most this many points: one per grid cell first, then the longest-observed (0 = all)
+KLT.MaxPoints: 200
+# run the local map alignment only when fewer than this fraction of the last keyframe's points are tracked
+KLT.MapAlignBelowRatio: 0.9
+# keyframe even if local mapping is busy when fewer than this fraction are tracked
+KLT.WeakTrackedRatio: 0.5
+# start KLT at the position predicted by the constant velocity model (1) or at the last position (0)
+KLT.MotionPrediction: 1
+# compensate global brightness changes between frames and between the left and the right image
+KLT.BrightnessCompensation: 1
 # Stereo: depth of the tracked points from a left-right KLT (1) or map points only (0)
 KLT.StereoDepth: 1
 # Optical flow: pyramid levels, window size, forward-backward error (pixels), corner quality
