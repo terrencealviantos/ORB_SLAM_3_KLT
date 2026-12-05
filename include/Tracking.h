@@ -285,13 +285,13 @@ protected:
     // KLT hybrid tracking
     // ORB is extracted only in anchor frames, which are inserted as keyframes.
     // The frames in between track the anchor's keypoints with KLT until fewer than
-    // mnKLTMinInliers are left.
+    // mfKLTMinTrackedRatio times the points of the anchor are left.
     int mnFramesSinceAnchor;
     // The current anchor frame was created because the KLT tracks ran out: insert it as keyframe
     bool mbKLTNeedKeyFrame;
     // A KLT frame needs at least this many tracked points and pose inliers
     int mnKLTMinInliers;
-    // ... and at least this fraction of the points of the last ORB frame (0: not used)
+    // An ORB frame is made when fewer than this fraction of the points of the last ORB frame are left
     float mfKLTMinTrackedRatio;
     // Number of points handed to KLT by the last ORB frame
     int mnAnchorPoints;

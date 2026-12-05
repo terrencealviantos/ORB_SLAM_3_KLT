@@ -66,7 +66,7 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
     mbReadyToInitializate(false), mpSystem(pSys), mpViewer(NULL), bStepByStep(false),
     mpFrameDrawer(pFrameDrawer), mpMapDrawer(pMapDrawer), mpAtlas(pAtlas), mnLastRelocFrameId(0), time_recently_lost(5.0),
     mnInitialFrameId(0), mbCreatedMap(false), mnFirstFrameId(0), mpCamera2(nullptr), mpLastKeyFrame(static_cast<KeyFrame*>(NULL)),
-    mnFramesSinceAnchor(0), mbKLTNeedKeyFrame(false), mnKLTMinInliers(10), mfKLTMinTrackedRatio(0.0f), mnAnchorPoints(0), mbKLTStereoDepth(true), mnKLTInput(-1), mnKLTTracked(-1)
+    mnFramesSinceAnchor(0), mbKLTNeedKeyFrame(false), mnKLTMinInliers(30), mfKLTMinTrackedRatio(0.7f), mnAnchorPoints(0), mbKLTStereoDepth(true), mnKLTInput(-1), mnKLTTracked(-1)
 {
     // Load camera parameters from settings file
     if(settings){
@@ -139,8 +139,8 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
         mKLTTracker.SetParameters(nLevels, nWinSize, fbThreshold, minEigThreshold);
 
         cout << endl << "KLT Parameters: " << endl;
-        cout << "- New ORB keyframe when fewer points are tracked than: " << mnKLTMinInliers << endl;
         cout << "- New ORB keyframe when fewer than this fraction of the points of the last ORB frame are tracked: " << mfKLTMinTrackedRatio << endl;
+        cout << "- A KLT frame needs at least this many matches and pose inliers, otherwise ORB is used: " << mnKLTMinInliers << endl;
         cout << "- Stereo depth from left-right KLT: " << mbKLTStereoDepth << endl;
         cout << "- Pyramid levels: " << nLevels << endl;
         cout << "- Window size: " << nWinSize << endl;
@@ -3105,8 +3105,9 @@ bool Tracking::CreateKLTFrame(const double &timestamp)
     // Points handed to KLT by the last ORB frame
     if(mnFramesSinceAnchor==0)
         mnAnchorPoints = vLastIdx.size();
-    // An ORB frame is needed when fewer than max(N_inl, r * N_a) points are left
-    const size_t nMinPoints = max(static_cast<size_t>(mnKLTMinInliers), static_cast<size_t>(mfKLTMinTrackedRatio*mnAnchorPoints));
+    // An ORB frame is needed when fewer than r * N_a points are left. Below N_inl points the KLT
+    // frame is rejected anyway (TrackWithKLT), so no separate lower bound is needed here.
+    const size_t nMinPoints = static_cast<size_t>(mfKLTMinTrackedRatio*mnAnchorPoints);
     // Too few points left: this frame extracts ORB and becomes a keyframe
     if(vLastIdx.size() < nMinPoints)
     {
